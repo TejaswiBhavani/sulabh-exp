@@ -1,8 +1,5 @@
 .git
-.gitignore
-target/
-!target/*.jar
-README.md
-*.md
-*.log
-
+data
+target
+**/node_modules
+**/dist

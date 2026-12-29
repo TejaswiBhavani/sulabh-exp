@@ -1,298 +1,58 @@
-# Sulabh Application
+# Sulabh
 
-A modern, secure fullstack banking application built with Spring Boot backend and React frontend.
+Report a public problem, such as garbage, a broken road or a street light, and follow it until it is fixed. In English, Hindi, Bengali, Marathi, Tamil, Telugu and Kannada.
 
-## 🚀 Live Demo
+![Home page with a road, a milestone and a form to track a complaint](docs/home.png)
 
-**Application URL:** [Coming Soon - Will be deployed on Railway]
+You can try every role without an account. The demo gives you your own copy with invented people and complaints.
 
-## 🏗️ Technology Stack
+- **Citizens** report a problem by typing or speaking, add photos and their location, and accept the work or send it back
+- **Officers** see their department's complaints, the most urgent deadline first, and say what they did
+- **Administrators** get every complaint that missed its deadline, and decide who is an officer
+- **NGOs** start campaigns that people can join
+- Anyone can track a complaint by its number, without seeing who reported it
+- Everyone can suggest improvements, support them and discuss them
 
-### Backend
-- **Framework:** Spring Boot 3.5.6
-- **Language:** Java 17
-- **Database:** PostgreSQL
-- **Authentication:** JWT (JSON Web Tokens)
-- **Security:** Spring Security
-- **Build Tool:** Maven
+![A solved complaint, shown as milestones along a road](docs/complaint.png)
 
-### Frontend
-- **Framework:** React 18
-- **Language:** TypeScript
-- **Build Tool:** Vite
-- **Styling:** Tailwind CSS
-- **State Management:** React Context
-- **HTTP Client:** Axios
-- **Routing:** React Router v6
+This is a student project. It is not a government website and does not forward complaints to any authority.
 
-## ✨ Features
+## Run it
 
-### 🔐 Authentication & Security
-- JWT-based secure authentication
-- Password encryption with BCrypt
-- Protected routes and API endpoints
-- Session management
-- CORS configuration for cross-origin requests
+You need Java 21, Maven and Node.js 20 or newer.
 
-### 💰 Banking Operations
-- User registration with automatic account creation
-- Account balance management
-- Money transfers between accounts
-- Transaction history and tracking
-- Real-time balance updates
-
-### 👤 User Management
-- Profile management
-- Password change functionality
-- Account settings
-- User dashboard with analytics
-
-### 📱 Modern UI/UX
-- Responsive design for all devices
-- Clean, intuitive interface
-- Real-time notifications
-- Loading states and error handling
-- Dark/light theme support
-
-## 🚀 Quick Start
-
-### Prerequisites
-- Java 17 or higher
-- Node.js 18 or higher
-- PostgreSQL database
-- Maven (or use included Maven wrapper)
-
-### Local Development Setup
-
-1. **Clone the repository:**
-```bash
-git clone https://github.com/TejaswiBhavani/sulabh-exp.git
-cd sulabh-exp
 ```
-
-2. **Setup PostgreSQL Database:**
-```sql
-CREATE DATABASE sulabh;
-```
-
-3. **Configure Environment Variables:**
-Create `.env` file in the project root:
-```env
-DATABASE_URL=jdbc:postgresql://localhost:5432/sulabh
-DB_USERNAME=postgres
-DB_PASSWORD=your_password
-JWT_SECRET=your_jwt_secret_key
-```
-
-4. **Build and Run:**
-
-**Option 1: Automated Build (Recommended)**
-```bash
-# For Windows
-./build.bat
-
-# For Linux/Mac
-./build.sh
-```
-
-**Option 2: Manual Build**
-```bash
-# Build frontend
-cd temp-sulabh-frontend
-npm install
+cd frontend
+npm ci
 npm run build
 cd ..
-
-# Copy frontend to Spring Boot
-cp -r temp-sulabh-frontend/dist/* src/main/resources/static/
-
-# Build and run Spring Boot
-./mvnw clean package
-java -jar target/sulabh-backend-0.0.1-SNAPSHOT.jar
+mvn spring-boot:run
 ```
 
-5. **Access the Application:**
-- Frontend + Backend: http://localhost:8080
-- API Documentation: http://localhost:8080/api/docs (if Swagger is enabled)
+Open http://localhost:8080. Everything is saved in `data/`.
 
-## 🐳 Docker Deployment
+With Docker instead:
 
-### Using Docker Compose (Recommended)
-```bash
-docker-compose up -d
+```
+docker build -t sulabh .
+docker run -p 8080:8080 -v sulabh:/app/data sulabh
 ```
 
-### Manual Docker Build
-```bash
-docker build -t sulabh-banking-app .
-docker run -p 8080:8080 \
-  -e DATABASE_URL=your_db_url \
-  -e DB_USERNAME=your_username \
-  -e DB_PASSWORD=your_password \
-  sulabh-banking-app
-```
+| Setting | |
+|---|---|
+| `DATABASE_URL` | Address of a PostgreSQL database. Use one online, because many hosts empty their disk at every restart. |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Creates the first administrator, who can then make other people officers. |
 
-## ☁️ Cloud Deployment
+## Good to know
 
-### Railway Deployment
-1. Connect your GitHub repository to Railway
-2. Set environment variables in Railway dashboard
-3. Deploy automatically on push to main branch
+- Deadlines depend on urgency: 2, 5, 10 or 20 days. A missed one goes to the administrators.
+- There is no email or SMS. News appears under the bell, and a forgotten password is reset with the recovery code from sign-up.
+- Photos are made smaller in the browser, which also removes the hidden location inside them.
+- Speech input uses the browser's own service, which may send the sound to its maker. Firefox does not have it.
+- The translations have not been checked by native speakers yet. Corrections are welcome in `frontend/src/locales`.
 
-### Heroku Deployment
-1. Create new Heroku app
-2. Add PostgreSQL addon
-3. Set environment variables
-4. Deploy using Git or GitHub integration
+## Tests
 
-### AWS/GCP/Azure
-- Use the provided Dockerfile
-- Configure database connection
-- Set up load balancer and auto-scaling
+`mvn test` uses the running app over HTTP. Set `TEST_DATABASE_URL` to run the same tests on PostgreSQL. GitHub does both for every change, and also builds and starts the Docker image.
 
-## 📡 API Endpoints
-
-### Authentication
-- `POST /auth/register` - User registration
-- `POST /auth/login` - User login
-- `GET /auth/me` - Get current user info
-- `POST /auth/logout` - User logout
-
-### Account Management
-- `GET /api/account` - Get account information
-- `GET /api/account/balance` - Get account balance
-- `POST /api/account/transfer` - Transfer money
-- `POST /api/account/deposit` - Deposit money
-
-### Transactions
-- `GET /api/transactions` - Get user transactions
-- `POST /api/transactions` - Create transaction
-- `GET /api/transactions/{id}` - Get specific transaction
-
-### User Profile
-- `GET /api/users/profile` - Get user profile
-- `PUT /api/users/profile` - Update user profile
-- `PUT /api/users/change-password` - Change password
-
-## 🛠️ Development
-
-### Project Structure
-```
-sulabh-banking-app/
-├── src/main/java/           # Spring Boot backend code
-├── src/main/resources/      # Application properties & static files
-├── temp-sulabh-frontend/    # React frontend source
-├── target/                  # Maven build output
-├── build.sh/.bat           # Build automation scripts
-├── docker-compose.yml       # Local development setup
-└── Dockerfile              # Production deployment
-```
-
-### Running Tests
-```bash
-# Backend tests
-./mvnw test
-
-# Frontend tests
-cd temp-sulabh-frontend
-npm test
-```
-
-### Code Quality
-```bash
-# Frontend linting
-cd temp-sulabh-frontend
-npm run lint
-
-# Backend formatting (if configured)
-./mvnw spotless:apply
-```
-
-## 🔧 Configuration
-
-### Environment Variables
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `PORT` | Server port | 8080 |
-| `DATABASE_URL` | PostgreSQL connection URL | jdbc:postgresql://localhost:5432/sulabh |
-| `DB_USERNAME` | Database username | postgres |
-| `DB_PASSWORD` | Database password | - |
-| `JWT_SECRET` | JWT signing secret | - |
-| `JWT_EXPIRATION` | JWT expiration time (ms) | 86400000 |
-| `CORS_ORIGINS` | Allowed CORS origins | * |
-
-### Frontend Configuration
-The frontend automatically connects to the backend API. For development with separate servers:
-```env
-# temp-sulabh-frontend/.env
-VITE_API_URL=http://localhost:8081
-```
-
-## 🚀 Deployment Guide
-
-### 1. Railway (Recommended)
-1. Fork this repository
-2. Connect to Railway
-3. Add PostgreSQL service
-4. Set environment variables
-5. Deploy automatically
-
-### 2. Heroku
-```bash
-# Install Heroku CLI and login
-heroku create your-app-name
-heroku addons:create heroku-postgresql:hobby-dev
-heroku config:set JWT_SECRET=your_secret
-git push heroku main
-```
-
-### 3. AWS/GCP/Azure
-- Use provided Dockerfile
-- Set up managed database service
-- Configure environment variables
-- Deploy using container services
-
-## 🔒 Security Features
-
-- **JWT Authentication:** Secure token-based authentication
-- **Password Hashing:** BCrypt encryption for user passwords
-- **CORS Protection:** Configured for secure cross-origin requests
-- **Input Validation:** Comprehensive request validation
-- **SQL Injection Prevention:** JPA/Hibernate query protection
-- **XSS Protection:** Content Security Policy headers
-
-## 📊 Monitoring & Logging
-
-- **Application Logs:** Structured logging with different levels
-- **Health Checks:** Built-in health check endpoints
-- **Error Tracking:** Comprehensive error handling and reporting
-- **Performance Metrics:** Request/response time tracking
-
-## 🤝 Contributing
-
-1. Fork the repository
-2. Create a feature branch: `git checkout -b feature-name`
-3. Commit changes: `git commit -m 'Add feature'`
-4. Push to branch: `git push origin feature-name`
-5. Submit a Pull Request
-
-## 📝 License
-
-This project is licensed under the MIT License - see the LICENSE file for details.
-
-## 📞 Support
-
-For support and questions:
-- Create an issue on GitHub
-- Email: support@sulabhbank.com
-- Documentation: [Wiki/Docs link]
-
-## 🔄 Version History
-
-- **v1.0.0** - Initial release with core banking features
-- **v1.1.0** - Enhanced security and UI improvements
-- **v1.2.0** - Mobile responsive design and performance optimization
-
----
-
-**Built with ❤️ for secure digital banking**
+Built with Java, Spring Boot, PostgreSQL, React and TypeScript.

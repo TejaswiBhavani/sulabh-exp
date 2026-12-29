@@ -1,48 +1,25 @@
-# Multi-stage build for fullstack banking application
-FROM node:18-alpine AS frontend-build
-
-# Build React Frontend
-WORKDIR /app/frontend
-COPY temp-sulabh-frontend/package*.json ./
-RUN npm ci --only=production
-COPY temp-sulabh-frontend/ ./
+FROM node:22-alpine AS frontend
+WORKDIR /app
+COPY frontend/package*.json ./
+RUN npm ci
+COPY frontend ./
 RUN npm run build
 
-# Build Spring Boot Backend
-FROM openjdk:21-jdk-slim AS backend-build
-
-# Install Maven
-RUN apt-get update && apt-get install -y maven && rm -rf /var/lib/apt/lists/*
-
+FROM maven:3.9-eclipse-temurin-21 AS backend
 WORKDIR /app
 COPY pom.xml ./
+RUN mvn -q -B dependency:go-offline
 COPY src ./src
-COPY --from=frontend-build /app/frontend/dist ./src/main/resources/static
+COPY --from=frontend /app/dist ./src/main/resources/static
+RUN mvn -q -B -DskipTests package && java -Djarmode=tools -jar target/sulabh.jar extract --destination out
 
-# Build Spring Boot application
-RUN mvn clean package -DskipTests
-
-# Production image
-FROM openjdk:21-jre-slim
-
-# Install PostgreSQL client for health checks
-RUN apt-get update && apt-get install -y postgresql-client && rm -rf /var/lib/apt/lists/*
-
+FROM eclipse-temurin:21-jre
 WORKDIR /app
-
-# Copy the built application
-COPY --from=backend-build /app/target/sulabh-backend-0.0.1-SNAPSHOT.jar app.jar
-
-# Create non-root user for security
-RUN groupadd -r appuser && useradd --no-log-init -r -g appuser appuser
-RUN chown appuser:appuser app.jar
-USER appuser
-
-# Health check
-HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
-  CMD curl -f http://localhost:8080/auth/login || exit 1
-
+COPY --from=backend /app/out ./
+# Starts once and remembers the loaded classes, so that a small server starts about four times faster
+RUN java -XX:ArchiveClassesAtExit=app.jsa -XX:+UseSerialGC -Dspring.context.exit=onRefresh "-Dspring.datasource.url=jdbc:h2:mem:x;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE" -jar sulabh.jar \
+    && useradd --create-home app && mkdir data && chown app data
+USER app
+VOLUME /app/data
 EXPOSE 8080
-
-# Run the application
-ENTRYPOINT ["java", "-Djava.security.egd=file:/dev/./urandom", "-jar", "app.jar"]
+CMD ["java", "-XX:SharedArchiveFile=app.jsa", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC", "-XX:MaxRAMPercentage=45", "-Xss512k", "-jar", "sulabh.jar"]
