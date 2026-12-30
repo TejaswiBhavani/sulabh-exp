@@ -4,6 +4,8 @@ Report a public problem, such as garbage, a broken road or a street light, and f
 
 ![Home page of SULABH](docs/home.png)
 
+**Live site: https://sulabh-043l.onrender.com** (after a quiet time, the first visit can take about a minute)
+
 You can try every role without an account. The demo gives you your own copy with invented people and complaints.
 
 - **Citizens** report a problem by typing or speaking, add files, and see every step. When it is marked as resolved, they rate the work or send it back
