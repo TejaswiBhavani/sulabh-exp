@@ -5,6 +5,7 @@
   "buildCommand": "",
   "outputDirectory": "docs",
   "redirects": [
+    { "source": "/", "destination": "https://sulabh-043l.onrender.com", "permanent": false },
     { "source": "/:path*", "destination": "https://sulabh-043l.onrender.com/:path*", "permanent": false }
   ]
 }
