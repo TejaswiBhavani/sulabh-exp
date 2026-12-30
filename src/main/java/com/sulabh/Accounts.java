@@ -35,20 +35,24 @@ class Accounts {
     private final JdbcClient db;
     private final PasswordEncoder encoder;
     private final Limits limits;
+    private Mail mail;
     private final String nobody;
 
-    Accounts(JdbcClient db, PasswordEncoder encoder, Limits limits) {
+    Accounts(JdbcClient db, PasswordEncoder encoder, Limits limits, Mail mail) {
         this.db = db;
         this.encoder = encoder;
         this.limits = limits;
+        this.mail = mail;
         this.nobody = encoder.encode("nobody");
     }
 
-    record SignUp(@NotBlank @Size(max = 80) String name, @NotBlank @Email @Size(max = 254) String email, @NotBlank String password,
+    record SignUp(@NotBlank @Size(max = 80) String firstName, @NotBlank @Size(max = 80) String lastName, @NotBlank @Pattern(regexp = "^[a-zA-Z0-9_]{3,30}$") String username, @NotBlank @Email @Size(max = 254) String email, @NotBlank String password,
                   @Pattern(regexp = "^$|^[+0-9 ()-]{7,20}$") String phone) {}
-    record SignIn(@NotBlank String email, @NotBlank String password) {}
+    record SignIn(@NotBlank String email, @NotBlank String password, Boolean remember) {}
+    record Forgot(@NotBlank String email) {}
+    record Reset(@NotBlank String token, @NotBlank String password) {}
     record Recover(@NotBlank String email, @NotBlank String code, @NotBlank String password) {}
-    record Profile(@NotBlank @Size(max = 80) String name, @Pattern(regexp = "^$|^[+0-9 ()-]{7,20}$") String phone) {}
+    record Profile(@NotBlank @Size(max = 80) String firstName, @Size(max = 80) String lastName, @Pattern(regexp = "^$|^[+0-9 ()-]{7,20}$") String phone, boolean emailUpdates) {}
     record NewPassword(@NotBlank String current, @NotBlank String password) {}
     record Confirm(@NotBlank String password) {}
     private record Login(long id, String passwordHash, String recoveryHash, boolean active) {}
@@ -63,12 +67,12 @@ class Accounts {
             LoggerFactory.getLogger(Accounts.class).warn("ADMIN_EMAIL already belongs to an ordinary account, so no administrator was created");
             return;
         }
-        add(1, email, "Administrator", null, "admin", null, encoder.encode(checked(password)), null);
+        add(1, email, "admin", "Administrator", "", null, "admin", null, encoder.encode(checked(password)), null);
     }
 
-    long add(long space, String email, String name, String phone, String role, String department, String hash, String recovery) {
-        return Db.insert(db.sql("insert into users (space_id, email, name, phone, role, department, password_hash, recovery_hash, created_at) values (?,?,?,?,?,?,?,?,?)")
-            .params(Arrays.asList(space, clean(email), name.strip(), blankToNull(phone), role, department, hash, recovery, OffsetDateTime.now())));
+    long add(long space, String email, String username, String first, String last, String phone, String role, String department, String hash, String recovery) {
+        return Db.insert(db.sql("insert into users (space_id, email, username, first_name, name, phone, role, department, password_hash, recovery_hash, created_at) values (?,?,?,?,?,?,?,?,?,?,?)")
+            .params(Arrays.asList(space, clean(email), clean(username), first.strip(), (first.strip() + " " + last.strip()).strip(), blankToNull(phone), role, department, hash, recovery, OffsetDateTime.now())));
     }
 
     @PostMapping("/auth/signup")
@@ -76,13 +80,15 @@ class Accounts {
     public Map<String, String> signUp(@Valid @RequestBody SignUp in, HttpServletRequest q, HttpServletResponse r) {
         limits.hit("signup " + q.getRemoteAddr(), 20, 60);
         String hash = encoder.encode(checked(in.password)), code = code(16);
+        if (clean(in.username).equals("admin") || db.sql("select count(*) from users where space_id = 1 and username = ?").param(clean(in.username)).query(Long.class).single() > 0)
+            throw new Problem(409, "usernameTaken");
         long id;
         try {
-            id = add(1, in.email, in.name, in.phone, "citizen", null, hash, sha(code));
+            id = add(1, in.email, in.username, in.firstName, in.lastName, in.phone, "citizen", null, hash, sha(code));
         } catch (DuplicateKeyException e) {
             throw new Problem(409, "emailTaken");
         }
-        start(id, q, r);
+        start(id, true, q, r);
         return Map.of("recoveryCode", dashed(code));
     }
 
@@ -97,7 +103,7 @@ class Accounts {
         if (u == null || !ok) throw new Problem(401, "wrongLogin");
         if (!u.active) throw new Problem(403, "disabled");
         limits.clear(key);
-        start(u.id, q, r);
+        start(u.id, Boolean.TRUE.equals(in.remember), q, r);
     }
 
     @PostMapping("/auth/signout")
@@ -107,7 +113,34 @@ class Accounts {
         Security.setCookie(q, r, "", 0);
     }
 
-    /** There is no email service, so people get back in with the code they were given at sign-up. */
+    /** The answer is the same whether the address has an account or not. */
+    @PostMapping("/auth/forgot")
+    public void forgot(@Valid @RequestBody Forgot in, HttpServletRequest q) {
+        if (!mail.on()) throw new Problem(409, "noMail");
+        limits.hit("forgot " + q.getRemoteAddr(), 10, 60);
+        limits.hit("forgot " + clean(in.email), 3, 60);
+        db.sql("select id, email, first_name from users where space_id = 1 and active and email = ?").param(clean(in.email)).query((rs, n) -> {
+            String token = secret();
+            db.sql("insert into resets (token_hash, user_id, expires_at) values (?,?,?)").params(sha(token), rs.getLong(1), OffsetDateTime.now().plusHours(1)).update();
+            mail.send(rs.getString(2), rs.getString(3), "Reset your SULABH password", "Use this link within one hour to choose a new password:\n" + mail.site + "/reset-password#" + token
+                + "\n\nIf you did not ask for this, you can ignore this email.");
+            return 0;
+        }).optional();
+    }
+
+    @PostMapping("/auth/reset")
+    @Transactional
+    public void reset(@Valid @RequestBody Reset in, HttpServletRequest q) {
+        limits.hit("reset " + q.getRemoteAddr(), 20, 60);
+        String hash = encoder.encode(checked(in.password));
+        long user = db.sql("select user_id from resets where token_hash = ? and expires_at > ?").params(sha(in.token), OffsetDateTime.now()).query(Long.class).optional()
+            .orElseThrow(() -> new Problem(401, "wrongLink"));
+        db.sql("update users set password_hash = ? where id = ?").params(hash, user).update();
+        db.sql("delete from resets where user_id = ?").param(user).update();
+        db.sql("delete from sessions where user_id = ?").param(user).update();
+    }
+
+    /** The code people are given at sign-up lets them back in without any email. */
     @PostMapping("/auth/recover")
     @Transactional
     public Map<String, String> recover(@Valid @RequestBody Recover in, HttpServletRequest q, HttpServletResponse r) {
@@ -119,18 +152,19 @@ class Accounts {
         String code = code(16);
         db.sql("update users set password_hash = ?, recovery_hash = ? where id = ?").params(encoder.encode(checked(in.password)), sha(code), u.id).update();
         db.sql("delete from sessions where user_id = ?").param(u.id).update();
-        start(u.id, q, r);
+        start(u.id, false, q, r);
         return Map.of("recoveryCode", dashed(code));
     }
 
     @GetMapping("/me")
     public Map<String, Object> me(@AuthenticationPrincipal Object who) {
-        return who instanceof Me me ? Map.of("user", me) : Map.of();
+        return who instanceof Me me ? Map.of("mail", mail.on(), "user", me) : Map.of("mail", mail.on());
     }
 
     @PutMapping("/me")
     public void update(@AuthenticationPrincipal Me me, @Valid @RequestBody Profile in) {
-        db.sql("update users set name = ?, phone = ? where id = ?").params(Arrays.asList(in.name.strip(), blankToNull(in.phone), me.id())).update();
+        db.sql("update users set first_name = ?, name = ?, phone = ?, email_updates = ? where id = ?")
+            .params(Arrays.asList(in.firstName.strip(), (in.firstName.strip() + " " + (in.lastName == null ? "" : in.lastName.strip())).strip(), blankToNull(in.phone), in.emailUpdates, me.id())).update();
     }
 
     @PostMapping("/me/password")
@@ -139,7 +173,7 @@ class Accounts {
         confirm(me, in.current);
         db.sql("update users set password_hash = ? where id = ?").params(encoder.encode(checked(in.password)), me.id()).update();
         db.sql("delete from sessions where user_id = ?").param(me.id()).update(); // signs out every other device
-        start(me.id(), q, r);
+        start(me.id(), false, q, r);
     }
 
     @PostMapping("/me/recovery")
@@ -168,33 +202,40 @@ class Accounts {
         limits.clear("confirm " + me.id());
     }
 
-    void start(long user, HttpServletRequest q, HttpServletResponse r) {
+    private static String secret() {
         byte[] bytes = new byte[32];
         RANDOM.nextBytes(bytes);
-        String token = HexFormat.of().formatHex(bytes);
-        db.sql("insert into sessions (token_hash, user_id, expires_at) values (?,?,?)").params(sha(token), user, OffsetDateTime.now().plusDays(30)).update();
-        Security.setCookie(q, r, token, 30);
+        return HexFormat.of().formatHex(bytes);
+    }
+
+    /** "Remember me" keeps somebody signed in for 30 days, otherwise until the browser is closed. */
+    void start(long user, boolean remember, HttpServletRequest q, HttpServletResponse r) {
+        String token = secret();
+        db.sql("insert into sessions (token_hash, user_id, expires_at) values (?,?,?)").params(sha(token), user, OffsetDateTime.now().plusDays(remember ? 30 : 1)).update();
+        Security.setCookie(q, r, token, remember ? 30 : -1);
     }
 
     Me bySession(String token) {
         if (token == null || token.length() != 64) return null;
         return db.sql("""
-            select u.id, u.space_id, s.demo, u.email, u.name, u.phone, u.role, u.department
+            select u.id, u.space_id, s.demo, u.email, u.username, u.first_name, u.name, u.phone, u.email_updates, u.role, u.department
             from sessions t join users u on u.id = t.user_id join spaces s on s.id = u.space_id
             where t.token_hash = ? and t.expires_at > ? and u.active and (s.expires_at is null or s.expires_at > ?)""")
             .params(sha(token), OffsetDateTime.now(), OffsetDateTime.now())
-            .query((rs, n) -> new Me(rs.getLong(1), rs.getLong(2), rs.getBoolean(3), rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7), rs.getString(8)))
+            .query((rs, n) -> new Me(rs.getLong(1), rs.getLong(2), rs.getBoolean(3), rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7), rs.getString(8), rs.getBoolean(9), rs.getString(10), rs.getString(11)))
             .optional().orElse(null);
     }
 
     @Scheduled(initialDelay = 60_000, fixedDelay = 3_600_000)
     void tidy() {
         db.sql("delete from sessions where expires_at < ?").param(OffsetDateTime.now()).update();
+        db.sql("delete from resets where expires_at < ?").param(OffsetDateTime.now()).update();
         db.sql("delete from spaces where demo and expires_at < ?").param(OffsetDateTime.now()).update();
     }
 
+    /** Finds an account by its email address or username. */
     private Login find(String email) {
-        return db.sql("select id, password_hash, recovery_hash, active from users where space_id = 1 and email = ?").param(clean(email))
+        return db.sql("select id, password_hash, recovery_hash, active from users where space_id = 1 and (email = ? or username = ?)").params(clean(email), clean(email))
             .query((rs, n) -> new Login(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getBoolean(4))).optional().orElse(null);
     }
 

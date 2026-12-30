@@ -45,18 +45,18 @@ class Demo {
             if (db.sql("select count(*) from spaces where demo").query(Long.class).single() >= 500) throw new Problem(429, "tooMany");
             space = create();
         }
-        accounts.start(db.sql("select min(id) from users where space_id = ? and role = ?").params(space, in.role).query(Long.class).single(), q, r);
+        accounts.start(db.sql("select min(id) from users where space_id = ? and role = ?").params(space, in.role).query(Long.class).single(), true, q, r);
     }
 
     private long create() {
         OffsetDateTime now = OffsetDateTime.now();
         long space = Db.insert(db.sql("insert into spaces (demo, created_at, expires_at) values (true, ?, ?)").params(now, now.plusDays(1)));
-        long citizen = accounts.add(space, "asha@demo.example", "Asha Rao", null, "citizen", null, null, null);
-        long neighbour = accounts.add(space, "imran@demo.example", "Imran Khan", null, "citizen", null, null, null);
-        long officer = accounts.add(space, "ravi@demo.example", "Ravi Kumar", null, "officer", "sanitation", null, null);
-        long roads = accounts.add(space, "meena@demo.example", "Meena Iyer", null, "officer", "infrastructure", null, null);
-        accounts.add(space, "admin@demo.example", "Lakshmi Nair", null, "admin", null, null, null);
-        long ngo = accounts.add(space, "ngo@demo.example", "Clean Lakes Trust", null, "ngo", null, null, null);
+        long citizen = accounts.add(space, "asha@demo.example", "asha", "Asha", "Rao", null, "citizen", null, null, null);
+        long neighbour = accounts.add(space, "imran@demo.example", "imran", "Imran", "Khan", null, "citizen", null, null, null);
+        long officer = accounts.add(space, "ravi@demo.example", "ravi", "Ravi", "Kumar", null, "officer", "sanitation", null, null);
+        long roads = accounts.add(space, "meena@demo.example", "meena", "Meena", "Iyer", null, "officer", "infrastructure", null, null);
+        accounts.add(space, "admin@demo.example", "admin", "Lakshmi", "Nair", null, "admin", null, null, null);
+        long ngo = accounts.add(space, "ngo@demo.example", "ngo", "Clean Lakes", "Trust", null, "ngo", null, null, null);
 
         int i = 0;
         for (Sample s : SAMPLES) {
@@ -84,7 +84,7 @@ class Demo {
                         db.sql("update complaints set rating = ? where id = ?").params(rating, id).update();
                         complaints.event(id, by, "citizen", "accepted", "" + rating, null, end.plusHours(5));
                     } else {
-                        notices.add(by, "resolved", s.subject, "/complaints/" + code);
+                        notices.add(by, "resolved", s.subject, "/complaint/" + code);
                     }
                 }
             }
@@ -97,9 +97,13 @@ class Demo {
             db.sql("insert into supports (suggestion_id, user_id) values (?,?)").params(pair[0], pair[1]).update();
         db.sql("insert into comments (suggestion_id, user_id, body, created_at) values (?,?,?,?)").params(bins, ngo, "We can print the pictures for the first twenty bins.", now.minusDays(9)).update();
 
-        long lake = community.addCampaign(space, ngo, "Clean the lake shore together", "We meet every second Sunday at seven in the morning and collect plastic along the shore. Gloves and bags are provided.", 25, now.minusDays(20));
-        db.sql("insert into members (campaign_id, user_id) values (?,?)").params(lake, neighbour).update();
-        db.sql("insert into posts (campaign_id, body, created_at) values (?,?,?)").params(lake, "Forty bags filled last Sunday. Thank you! We continue from the boat house next time.", now.minusDays(6)).update();
+        long lake = community.addCampaign(space, ngo, Accounts.code(10), new Community.EditCampaign("Clean the lake shore together",
+            "We meet every second Sunday at seven in the morning and collect plastic along the shore. Gloves and bags are provided.", "sanitation", "Families and students who live near the lake",
+            "Keep two kilometres of the shore free of plastic, and set up four more bins.", now.minusDays(20).toLocalDate(), now.plusDays(70).toLocalDate(), true), now.minusDays(20));
+        db.sql("insert into members (campaign_id, user_id, joined_at) values (?,?,?)").params(lake, neighbour, now.minusDays(15)).update();
+        db.sql("insert into members (campaign_id, user_id, joined_at) values (?,?,?)").params(lake, roads, now.minusDays(3)).update();
+        db.sql("insert into hearts (campaign_id, user_id) values (?,?)").params(lake, neighbour).update();
+        db.sql("insert into posts (campaign_id, user_id, body, created_at) values (?,?,?,?)").params(lake, ngo, "Forty bags filled last Sunday. Thank you! We continue from the boat house next time.", now.minusDays(6)).update();
         return space;
     }
 

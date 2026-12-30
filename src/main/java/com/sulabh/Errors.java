@@ -30,7 +30,7 @@ class Errors {
     ResponseEntity<?> unreadable(Exception e) { return answer(400, "invalid"); }
 
     @ExceptionHandler
-    ResponseEntity<?> tooBig(MaxUploadSizeExceededException e) { return answer(413, "photoSize"); }
+    ResponseEntity<?> tooBig(MaxUploadSizeExceededException e) { return answer(413, "fileSize"); }
 
     @ExceptionHandler
     ResponseEntity<?> other(Exception e) {

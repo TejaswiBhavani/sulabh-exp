@@ -25,7 +25,7 @@ class Web {
         return Map.of("status", "ok");
     }
 
-    @GetMapping({"/", "/{page:[^.]*}", "/{page:[^.]*}/{id:[^.]*}"})
+    @GetMapping({"/", "/{page:[^.]*}", "/{page:[^.]*}/{id:[^.]*}", "/{page:[^.]*}/{id:[^.]*}/{more:[^.]*}"})
     String page(@PathVariable(required = false) String page) {
         if ("api".equals(page)) throw Problem.notFound();
         return "forward:/index.html";

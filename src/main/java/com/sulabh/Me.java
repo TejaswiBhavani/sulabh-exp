@@ -3,7 +3,7 @@ package com.sulabh;
 import java.util.Set;
 
 /** The person who is signed in. */
-public record Me(long id, long spaceId, boolean demo, String email, String name, String phone, String role, String department) {
+public record Me(long id, long spaceId, boolean demo, String email, String username, String firstName, String name, String phone, boolean emailUpdates, String role, String department) {
     static final Set<String> ROLES = Set.of("citizen", "officer", "admin", "ngo");
     static final Set<String> CATEGORIES = Set.of("sanitation", "infrastructure", "publicServices", "utilities", "transportation", "other");
 

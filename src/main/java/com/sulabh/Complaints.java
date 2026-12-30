@@ -8,6 +8,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -35,6 +36,8 @@ import org.springframework.web.multipart.MultipartFile;
 class Complaints {
     /** Days to resolve, by priority. */
     static final Map<String, Integer> DAYS = Map.of("urgent", 2, "high", 5, "medium", 10, "low", 20);
+    /** What a change to each status is called in the history. */
+    private static final Map<String, String> KINDS = Map.of("pending", "reset", "inProgress", "started", "resolved", "resolved", "escalated", "escalated", "closed", "closed");
     private static final int PAGE = 20;
 
     private static final String SELECT = """
@@ -56,12 +59,12 @@ class Complaints {
     record Complaint(long id, String code, long userId, Long officerId, String category, String department, String subject, String description, String location,
                      Double lat, Double lng, String priority, String status, OffsetDateTime createdAt, OffsetDateTime updatedAt, OffsetDateTime dueAt,
                      OffsetDateTime resolvedAt, Integer rating, String feedback, String citizen, String phone, String officer) {}
-    record Event(String actor, String kind, String detail, String message, OffsetDateTime createdAt) {}
-    record Photo(long id, boolean byStaff) {}
-    record Full(Complaint complaint, List<Event> events, List<Photo> photos, boolean mine, boolean handles) {}
+    record Event(long id, String actor, String person, String kind, String detail, String message, OffsetDateTime createdAt) {}
+    record File(long id, Long eventId, boolean byStaff, String name, String type) {}
+    record Full(Complaint complaint, List<Event> events, List<File> files, boolean mine, boolean handles) {}
     record New(@NotBlank String category, @NotBlank @Size(min = 5, max = 120) String subject, @NotBlank @Size(min = 20, max = 4000) String description,
                @NotBlank @Size(min = 3, max = 200) String location, @Min(-90) @Max(90) Double lat, @Min(-180) @Max(180) Double lng, @NotBlank String priority) {}
-    record Act(@NotBlank String action, @Size(max = 2000) String message, String department, @Min(1) @Max(5) Integer rating) {}
+    record Act(@NotBlank String action, @Size(max = 2000) String message, String status, String department, @Min(1) @Max(5) Integer rating) {}
 
     @PostMapping("/complaints")
     @Transactional
@@ -72,7 +75,7 @@ class Complaints {
         long id = insert(me.spaceId(), code, me.id(), Me.category(in.category), in.subject.strip(), in.description.strip(), in.location.strip(), in.lat, in.lng, in.priority, OffsetDateTime.now());
         event(id, me.id(), "citizen", "created", null, null, OffsetDateTime.now());
         for (long officer : db.sql("select id from users where space_id = ? and active and role = 'officer' and department = ?").params(me.spaceId(), in.category).query(Long.class).list())
-            notices.add(officer, "newComplaint", in.subject.strip(), "/complaints/" + code);
+            notices.add(officer, "newComplaint", in.subject.strip(), "/complaint/" + code);
         return Map.of("code", code);
     }
 
@@ -103,7 +106,10 @@ class Complaints {
             ? " order by case when c.status in ('resolved','closed') then 1 else 0 end, case when c.status in ('resolved','closed') then null else c.due_at end, c.created_at desc, c.id desc" : " order by c.created_at desc, c.id desc";
         args.add(PAGE);
         args.add(PAGE * Math.max(0, Math.min(page, 100_000)));
-        return Map.of("items", db.sql(SELECT + where + order + " limit ? offset ?").params(args).query(Complaint.class).list(), "total", total, "pageSize", PAGE, "counts", counts);
+        List<Complaint> items = db.sql(SELECT + where + order + " limit ? offset ?").params(args).query(Complaint.class).list();
+        var latest = new LinkedHashMap<String, Event>();
+        for (Complaint c : items) latest.put(c.code, events(c.id).getLast());
+        return Map.of("items", items, "latest", latest, "total", total, "pageSize", PAGE, "counts", counts);
     }
 
     private static String visible(Me me, boolean mine, List<Object> args) {
@@ -129,12 +135,12 @@ class Complaints {
     @GetMapping("/complaints/{code}")
     public Full one(@AuthenticationPrincipal Me me, @PathVariable String code) {
         Complaint c = load(me, code);
-        return new Full(c, events(c.id), db.sql("select id, by_staff from photos where complaint_id = ? order by id").param(c.id).query(Photo.class).list(),
+        return new Full(c, events(c.id), db.sql("select id, event_id, by_staff, name, type from files where complaint_id = ? order by id").param(c.id).query(File.class).list(),
             c.userId == me.id(), me.handles(c.department));
     }
 
     private List<Event> events(long id) {
-        return db.sql("select actor, kind, detail, message, created_at from events where complaint_id = ? order by created_at, id").param(id).query(Event.class).list();
+        return db.sql("select e.id, e.actor, u.name as person, e.kind, e.detail, e.message, e.created_at from events e left join users u on u.id = e.user_id where e.complaint_id = ? order by e.created_at, e.id").param(id).query(Event.class).list();
     }
 
     /** Somebody else's complaint looks the same as one that does not exist. */
@@ -151,7 +157,7 @@ class Complaints {
     public Map<String, Object> track(@PathVariable String code, HttpServletRequest q) {
         limits.hit("track " + q.getRemoteAddr(), 60, 10);
         Complaint c = db.sql(SELECT + " where c.code = ?").param(normal(code)).query(Complaint.class).optional().orElseThrow(Problem::notFound);
-        var events = events(c.id).stream().map(e -> new Event(e.actor, e.kind, e.kind.equals("transferred") ? e.detail : null, null, e.createdAt)).filter(e -> !e.kind.equals("message")).toList();
+        var events = events(c.id).stream().map(e -> new Event(e.id, e.actor, null, e.kind, e.kind.equals("transferred") ? e.detail : null, null, e.createdAt)).filter(e -> !e.kind.equals("message")).toList();
         return Map.of("code", c.code, "category", c.category, "department", c.department, "status", c.status, "priority", c.priority,
             "createdAt", c.createdAt, "updatedAt", c.updatedAt, "dueAt", c.dueAt, "events", events);
     }
@@ -164,24 +170,26 @@ class Complaints {
         String message = Accounts.blankToNull(in.message);
         OffsetDateTime now = OffsetDateTime.now();
         switch (in.action) {
-            case "start" -> {
-                need(staff);
-                // Once the deadline is missed only an administrator can give more time
-                if (c.status.equals("escalated")) need(me.admin());
-                else if (!c.status.equals("pending")) throw changed();
-                move(c, "inProgress", me);
-                if (c.status.equals("escalated")) extend(c, now);
-                event(c.id, me.id(), me.role(), "started", null, message, now);
-                notices.add(c.userId, "started", c.subject, link(c));
-            }
-            case "resolve" -> {
+            // An update from the department: a message, usually with a new status
+            case "update" -> {
                 need(staff);
                 if (message == null) throw new Problem(400, "sayWhat");
-                if (!open(c)) throw changed();
-                move(c, "resolved", me);
-                db.sql("update complaints set resolved_at = ? where id = ?").params(now, c.id).update();
-                event(c.id, me.id(), me.role(), "resolved", null, message, now);
-                notices.add(c.userId, "resolved", c.subject, link(c));
+                String to = in.status == null ? c.status : in.status;
+                if (!KINDS.containsKey(to)) throw new Problem(400, "invalid");
+                // A closed complaint, and more time after a missed deadline, are decided by an administrator
+                if (c.status.equals("closed") || c.status.equals("escalated") && List.of("pending", "inProgress").contains(to)) need(me.admin());
+                String kind = to.equals(c.status) ? "message" : KINDS.get(to);
+                move(c, to, me);
+                if (!to.equals(c.status)) {
+                    if (to.equals("resolved")) db.sql("update complaints set resolved_at = ? where id = ?").params(now, c.id).update();
+                    else if (!to.equals("closed")) db.sql("update complaints set resolved_at = null, rating = null, feedback = null where id = ?").param(c.id).update();
+                    if (!c.status.equals("pending") && List.of("pending", "inProgress").contains(to)) extend(c, now);
+                }
+                event(c.id, me.id(), me.role(), kind, null, message, now);
+                if (!mine) notices.add(c.userId, kind, c.subject, link(c));
+                if (kind.equals("escalated"))
+                    for (long admin : db.sql("select id from users where space_id = ? and active and role = 'admin' and id <> ?").params(me.spaceId(), me.id()).query(Long.class).list())
+                        notices.add(admin, "escalated", c.subject, link(c));
             }
             case "transfer" -> {
                 need(staff);
@@ -234,7 +242,7 @@ class Complaints {
     private static boolean open(Complaint c) { return List.of("pending", "inProgress", "escalated").contains(c.status); }
     private static void need(boolean allowed) { if (!allowed) throw Problem.forbidden(); }
     private static Problem changed() { return new Problem(409, "changed"); }
-    private static String link(Complaint c) { return "/complaints/" + c.code; }
+    private static String link(Complaint c) { return "/complaint/" + c.code; }
 
     /** Fails if somebody else changed the complaint in the meantime. */
     private void move(Complaint c, String to, Me officer) {
@@ -260,33 +268,44 @@ class Complaints {
         }
     }
 
-    @PostMapping("/complaints/{code}/photos")
+    @PostMapping("/complaints/{code}/files")
     @Transactional
-    public void addPhoto(@AuthenticationPrincipal Me me, @PathVariable String code, @RequestParam MultipartFile photo) throws IOException {
-        limits.hit("photo " + me.id(), 40, 60);
+    public void addFile(@AuthenticationPrincipal Me me, @PathVariable String code, @RequestParam MultipartFile file) throws IOException {
+        limits.hit("file " + me.id(), 40, 60);
         Complaint c = load(me, code);
-        if (c.status.equals("closed")) throw changed();
         boolean staff = me.handles(c.department) && c.userId != me.id();
-        if (db.sql("select count(*) from photos where complaint_id = ? and by_staff = ?").params(c.id, staff).query(Long.class).single() >= 3) throw new Problem(400, "photoCount");
-        byte[] data = photo.getBytes();
-        db.sql("insert into photos (complaint_id, by_staff, type, data) values (?,?,?,?)").params(c.id, staff, imageType(data), data).update();
+        if (c.status.equals("closed") && !staff) throw changed();
+        if (db.sql("select count(*) from files where complaint_id = ? and by_staff = ?").params(c.id, staff).query(Long.class).single() >= (staff ? 15 : 5)) throw new Problem(400, "fileCount");
+        // Belongs to the last thing this person did, so the timeline can show it there
+        Long event = db.sql("select max(id) from events where complaint_id = ? and user_id = ?").params(c.id, me.id()).query(Long.class).optional().orElse(null);
+        Files.add(db, c.id, event, null, staff, file, false);
     }
 
-    /** Looks at the file itself, because its name and type can say anything. */
-    private static String imageType(byte[] d) {
-        String start = new String(d, 0, Math.min(d.length, 12), StandardCharsets.ISO_8859_1);
-        if (start.startsWith("\u00ff\u00d8\u00ff")) return "image/jpeg";
-        if (start.startsWith("\u0089PNG")) return "image/png";
-        if (start.startsWith("RIFF") && start.endsWith("WEBP")) return "image/webp";
-        throw new Problem(400, "photoType");
+    @GetMapping("/complaints/{code}/files/{id}")
+    public ResponseEntity<byte[]> file(@AuthenticationPrincipal Me me, @PathVariable String code, @PathVariable long id) {
+        return Files.get(db, "complaint_id", load(me, code).id, id);
     }
 
-    @GetMapping("/complaints/{code}/photos/{id}")
-    public ResponseEntity<byte[]> photo(@AuthenticationPrincipal Me me, @PathVariable String code, @PathVariable long id) {
-        Complaint c = load(me, code);
-        return db.sql("select type, data from photos where id = ? and complaint_id = ?").params(id, c.id)
-            .query((rs, n) -> ResponseEntity.ok().contentType(MediaType.parseMediaType(rs.getString(1))).header(HttpHeaders.CACHE_CONTROL, "private, max-age=86400").body(rs.getBytes(2)))
-            .optional().orElseThrow(Problem::notFound);
+    record Line(String code, String subject, String category, String department, String priority, String status, OffsetDateTime createdAt, OffsetDateTime updatedAt, OffsetDateTime dueAt,
+                OffsetDateTime resolvedAt, Integer rating, String feedback) {}
+
+    /** What the dashboards and reports are counted from. Contains no names. */
+    @GetMapping("/report")
+    public List<Line> report(@AuthenticationPrincipal Me me, @RequestParam(defaultValue = "") String from, @RequestParam(defaultValue = "") String to, @RequestParam(defaultValue = "") String category,
+                             @RequestParam(defaultValue = "") String department, @RequestParam(defaultValue = "") String status, @RequestParam(defaultValue = "") String priority) {
+        me.mustBe("officer", "admin");
+        var args = new ArrayList<Object>();
+        String where = visible(me, false, args) + filter(status, department, "", args);
+        if (!category.isEmpty()) { where += " and c.category = ?"; args.add(category); }
+        if (!priority.isEmpty()) { where += " and c.priority = ?"; args.add(priority); }
+        try {
+            if (!from.isEmpty()) { where += " and c.created_at >= ?"; args.add(LocalDate.parse(from).atStartOfDay(Stats.INDIA).toOffsetDateTime()); }
+            if (!to.isEmpty()) { where += " and c.created_at < ?"; args.add(LocalDate.parse(to).plusDays(1).atStartOfDay(Stats.INDIA).toOffsetDateTime()); }
+        } catch (java.time.format.DateTimeParseException e) {
+            throw new Problem(400, "invalid");
+        }
+        return db.sql("select c.code, c.subject, c.category, c.department, c.priority, c.status, c.created_at, c.updated_at, c.due_at, c.resolved_at, c.rating, c.feedback from complaints c" + where
+            + " order by c.created_at desc, c.id desc limit 20000").params(args).query(Line.class).list();
     }
 
     @GetMapping("/complaints.csv")

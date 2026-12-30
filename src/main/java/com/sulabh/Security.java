@@ -50,7 +50,7 @@ class Security {
                 .authenticationEntryPoint((q, r, x) -> refuse(r, 401, "signIn"))
                 .accessDeniedHandler((q, r, x) -> refuse(r, 403, "forbidden")))
             .headers(h -> h
-                .contentSecurityPolicy(c -> c.policyDirectives("default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"))
+                .contentSecurityPolicy(c -> c.policyDirectives("default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"))
                 .permissionsPolicyHeader(p -> p.policy("camera=(), microphone=(self), geolocation=(self)"))
                 .cacheControl(c -> c.disable()))
             .addFilterBefore(new SessionFilter(accounts), AuthorizationFilter.class)
@@ -70,7 +70,7 @@ class Security {
 
     static void setCookie(HttpServletRequest q, HttpServletResponse r, String token, int days) {
         r.addHeader("Set-Cookie", ResponseCookie.from(COOKIE, token).httpOnly(true).secure(q.isSecure()).sameSite("Lax").path("/")
-            .maxAge(java.time.Duration.ofDays(days)).build().toString());
+            .maxAge(java.time.Duration.ofSeconds(days < 0 ? -1 : days * 86_400L)).build().toString());
     }
 
     /** Works out who is asking from the session cookie. */

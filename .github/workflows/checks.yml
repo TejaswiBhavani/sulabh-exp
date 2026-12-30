@@ -43,5 +43,5 @@ jobs:
       - name: Start the image on a small server and open the app
         run: |
           docker run -d --name app --memory 512m -p 8080:8080 sulabh
-          for i in $(seq 40); do curl -fs localhost:8080/api/health && curl -fs localhost:8080/ | grep -q Sulabh && docker stats --no-stream app && exit 0; sleep 2; done
+          for i in $(seq 40); do curl -fs localhost:8080/api/health && curl -fs localhost:8080/ | grep -qi "<title>sulabh" && docker stats --no-stream app && exit 0; sleep 2; done
           docker logs app; exit 1

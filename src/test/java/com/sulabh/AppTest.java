@@ -90,10 +90,10 @@ class AppTest {
         int upload(String code, byte[] file) throws Exception {
             String b = "xyz";
             var body = new java.io.ByteArrayOutputStream();
-            body.write(("--" + b + "\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"a.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n").getBytes());
+            body.write(("--" + b + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.docx\"\r\nContent-Type: image/jpeg\r\n\r\n").getBytes());
             body.write(file);
             body.write(("\r\n--" + b + "--\r\n").getBytes());
-            return HTTP.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/complaints/" + code + "/photos")).header("Cookie", cookie)
+            return HTTP.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/complaints/" + code + "/files")).header("Cookie", cookie)
                 .header("Content-Type", "multipart/form-data; boundary=" + b).POST(BodyPublishers.ofByteArray(body.toByteArray())).build(), BodyHandlers.ofString()).statusCode();
         }
     }
@@ -106,10 +106,18 @@ class AppTest {
     Browser person(String role, String department) throws Exception {
         var b = new Browser();
         b.email = UUID.randomUUID() + "@example.com";
-        b.recovery = b.ok("POST", "/api/auth/signup", "{\"name\":\"Test Person\",\"email\":\"" + b.email + "\",\"password\":\"long enough\"}").get("recoveryCode").asString();
+        b.recovery = b.ok("POST", "/api/auth/signup", signUp(name(), b.email, "long enough")).get("recoveryCode").asString();
         db.sql("update users set role = ?, department = ? where email = ?").params(java.util.Arrays.asList(role, department, b.email)).update();
         return b;
     }
+
+    static String name() { return "u" + UUID.randomUUID().toString().replace("-", "").substring(0, 20); }
+
+    static String signUp(String username, String email, String password) {
+        return "{\"firstName\":\"Test\",\"lastName\":\"Person\",\"username\":\"" + username + "\",\"email\":\"" + email + "\",\"password\":\"" + password + "\"}";
+    }
+
+    static String update(String status, String message) { return "{\"action\":\"update\",\"status\":\"" + status + "\",\"message\":\"" + message + "\"}"; }
 
     Browser citizen() throws Exception { return person("citizen", null); }
 
@@ -125,8 +133,12 @@ class AppTest {
         a.fails(401, "wrongLogin", "POST", "/api/auth/signin", login("nobody@example.com", "long enough"));
         a.ok("POST", "/api/auth/signin", login(a.email.toUpperCase(), "long enough"));
         a.get("/api/complaints");
-        new Browser().fails(409, "emailTaken", "POST", "/api/auth/signup", "{\"name\":\"X\",\"email\":\"" + a.email + "\",\"password\":\"long enough\"}");
-        new Browser().fails(400, "passwordShort", "POST", "/api/auth/signup", "{\"name\":\"X\",\"email\":\"x@example.com\",\"password\":\"short\"}");
+        new Browser().fails(409, "emailTaken", "POST", "/api/auth/signup", signUp(name(), a.email, "long enough"));
+        new Browser().fails(400, "passwordShort", "POST", "/api/auth/signup", signUp(name(), "x@example.com", "short"));
+        String username = a.get("/api/me").get("user").get("username").asString();
+        new Browser().fails(409, "usernameTaken", "POST", "/api/auth/signup", signUp(username.toUpperCase(), "y@example.com", "long enough"));
+        new Browser().fails(409, "usernameTaken", "POST", "/api/auth/signup", signUp("Admin", "y@example.com", "long enough"));
+        new Browser().ok("POST", "/api/auth/signin", login(username, "long enough"));
     }
 
     @Test
@@ -169,13 +181,13 @@ class AppTest {
         var officer = person("officer", "utilities");
         String code = a.complain("utilities"), path = "/api/complaints/" + code;
         assertThat(officer.get("/api/notifications").get("items").get(0).get("kind").asString()).isEqualTo("newComplaint");
-        officer.act(code, "{\"action\":\"start\"}");
-        officer.fails(400, "sayWhat", "POST", path + "/act", "{\"action\":\"resolve\"}");
-        officer.act(code, "{\"action\":\"resolve\",\"message\":\"New lamp fitted\"}");
+        officer.act(code, update("inProgress", "On our way"));
+        officer.fails(400, "sayWhat", "POST", path + "/act", "{\"action\":\"update\",\"status\":\"resolved\"}");
+        officer.act(code, update("resolved", "New lamp fitted"));
         a.fails(400, "sayWhat", "POST", path + "/act", "{\"action\":\"reopen\"}");
         a.act(code, "{\"action\":\"reopen\",\"message\":\"Off again\"}");
         assertThat(a.get(path).get("complaint").has("resolvedAt")).isFalse();
-        officer.act(code, "{\"action\":\"resolve\",\"message\":\"Cable replaced\"}");
+        officer.act(code, update("resolved", "Cable replaced"));
         officer.fails(403, "forbidden", "POST", path + "/act", "{\"action\":\"accept\",\"rating\":5}");
         a.fails(400, "invalid", "POST", path + "/act", "{\"action\":\"accept\",\"rating\":9}");
         a.act(code, "{\"action\":\"accept\",\"rating\":5,\"message\":\"Thank you\"}");
@@ -185,6 +197,12 @@ class AppTest {
         assertThat(full.get("events").valueStream().map(e -> e.get("kind").asString()).toList())
             .containsExactly("created", "started", "resolved", "reopened", "resolved", "accepted");
         assertThat(a.get("/api/notifications").get("unseen").asInt()).isEqualTo(3);
+        long first = a.get("/api/notifications").get("items").get(0).get("id").asLong();
+        citizen().ok("DELETE", "/api/notifications/" + first, null); // somebody else's
+        a.ok("POST", "/api/notifications/" + first + "/seen", null);
+        assertThat(a.get("/api/notifications").get("unseen").asInt()).isEqualTo(2);
+        a.ok("DELETE", "/api/notifications/" + first, null);
+        assertThat(a.get("/api/notifications").get("items").size()).isEqualTo(2);
         a.ok("POST", "/api/notifications/seen", null);
         assertThat(a.get("/api/notifications").get("unseen").asInt()).isZero();
     }
@@ -198,7 +216,7 @@ class AppTest {
             other.fails(404, "notFound", "POST", path + "/act", "{\"action\":\"message\",\"message\":\"hi\"}");
             assertThat(other.get("/api/complaints").get("items").valueStream().noneMatch(c -> c.get("code").asString().equals(code))).isTrue();
         }
-        a.fails(403, "forbidden", "POST", path + "/act", "{\"action\":\"start\"}");
+        a.fails(403, "forbidden", "POST", path + "/act", update("inProgress", "On our way"));
         a.fails(403, "forbidden", "GET", "/api/admin/users", null);
         a.fails(403, "forbidden", "GET", "/api/complaints.csv", null);
         assertThat(person("admin", null).get(path).get("handles").asBoolean()).isTrue();
@@ -215,20 +233,24 @@ class AppTest {
     }
 
     @Test
-    void photosAreCheckedAndPrivate() throws Exception {
+    void filesAreCheckedAndPrivate() throws Exception {
         var a = citizen();
         String code = a.complain("sanitation");
         assertThat(a.upload(code, JPEG)).isEqualTo(200);
         assertThat(a.upload(code, "<script>alert(1)</script>".getBytes())).isEqualTo(400);
+        assertThat(a.upload(code, "%PDF-1.7 and so on".getBytes())).isEqualTo(200);
+        assertThat(a.upload(code, new byte[] {'P', 'K', 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0})).isEqualTo(200);
         a.upload(code, JPEG);
         a.upload(code, JPEG);
         assertThat(a.upload(code, JPEG)).isEqualTo(400);
-        long id = a.get("/api/complaints/" + code).get("photos").get(0).get("id").asLong();
-        var r = a.send("GET", "/api/complaints/" + code + "/photos/" + id, null);
+        var pdf = a.get("/api/complaints/" + code).get("files").get(1);
+        assertThat(a.send("GET", "/api/complaints/" + code + "/files/" + pdf.get("id").asLong(), null).headers().firstValue("Content-Disposition").orElseThrow()).startsWith("attachment");
+        long id = a.get("/api/complaints/" + code).get("files").get(0).get("id").asLong();
+        var r = a.send("GET", "/api/complaints/" + code + "/files/" + id, null);
         assertThat(r.statusCode()).isEqualTo(200);
         assertThat(r.headers().firstValue("Content-Type").orElseThrow()).isEqualTo("image/jpeg");
         assertThat(r.headers().firstValue("X-Content-Type-Options").orElseThrow()).isEqualTo("nosniff");
-        citizen().fails(404, "notFound", "GET", "/api/complaints/" + code + "/photos/" + id, null);
+        citizen().fails(404, "notFound", "GET", "/api/complaints/" + code + "/files/" + id, null);
         assertThat(citizen().upload(code, JPEG)).isEqualTo(404);
     }
 
@@ -245,8 +267,8 @@ class AppTest {
         assertThat(full.get("complaint").get("status").asString()).isEqualTo("escalated");
         assertThat(full.get("events").size()).isEqualTo(2);
         assertThat(admin.get("/api/notifications").get("items").get(0).get("kind").asString()).isEqualTo("escalated");
-        officer.fails(403, "forbidden", "POST", "/api/complaints/" + code + "/act", "{\"action\":\"start\"}");
-        admin.act(code, "{\"action\":\"start\"}");
+        officer.fails(403, "forbidden", "POST", "/api/complaints/" + code + "/act", update("inProgress", "On our way"));
+        admin.act(code, update("inProgress", "On our way"));
         complaints.escalate();
         assertThat(a.get("/api/complaints/" + code).get("complaint").get("status").asString()).isEqualTo("inProgress");
     }
@@ -259,7 +281,52 @@ class AppTest {
         String code = a.complain("sanitation");
         from.act(code, "{\"action\":\"transfer\",\"department\":\"infrastructure\"}");
         from.fails(404, "notFound", "GET", "/api/complaints/" + code, null);
-        to.act(code, "{\"action\":\"start\"}");
+        to.act(code, update("inProgress", "On our way"));
+    }
+
+    @Test
+    void reportsCoverOnlyTheOwnDepartment() throws Exception {
+        String code = citizen().complain("publicServices"), today = java.time.LocalDate.now(Stats.INDIA).toString();
+        var officer = person("officer", "publicServices");
+        assertThat(officer.get("/api/report?from=" + today + "&to=" + today + "&priority=high").valueStream().anyMatch(l -> l.get("code").asString().equals(code))).isTrue();
+        assertThat(officer.get("/api/report?to=2020-01-01").size()).isZero();
+        assertThat(person("officer", "sanitation").get("/api/report").valueStream().noneMatch(l -> l.get("code").asString().equals(code))).isTrue();
+        officer.fails(400, "invalid", "GET", "/api/report?from=yesterday", null);
+        citizen().fails(403, "forbidden", "GET", "/api/report", null);
+        assertThat(person("admin", null).get("/api/admin/activity").get("months").size()).isEqualTo(12);
+    }
+
+    @Test
+    void passwordResetByEmail() throws Exception {
+        var a = citizen();
+        a.fails(409, "noMail", "POST", "/api/auth/forgot", "{\"email\":\"" + a.email + "\"}");
+        var sent = new java.util.concurrent.LinkedBlockingQueue<String>();
+        var fake = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        fake.createContext("/", x -> { sent.add(new String(x.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)); x.sendResponseHeaders(201, -1); x.close(); });
+        fake.start();
+        var settings = java.util.Map.of("BREVO_API_KEY", "test", "MAIL_FROM", "sulabh@example.com", "SITE_URL", "https://sulabh.example/", "MAIL_URL", "http://127.0.0.1:" + fake.getAddress().getPort() + "/");
+        settings.forEach(System::setProperty);
+        var with = new Mail();
+        settings.keySet().forEach(System::clearProperty);
+        var field = Accounts.class.getDeclaredField("mail");
+        field.setAccessible(true);
+        Object target = org.springframework.test.util.AopTestUtils.getTargetObject(accounts), without = field.get(target);
+        field.set(target, with);
+        try {
+            a.ok("POST", "/api/auth/forgot", "{\"email\":\"nobody@example.com\"}");
+            a.ok("POST", "/api/auth/forgot", "{\"email\":\"" + a.email + "\"}");
+            String mail = sent.poll(10, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(mail).contains(a.email).contains("https://sulabh.example/reset-password#");
+            String token = mail.replaceAll("(?s).*#([0-9a-f]{64}).*", "$1"), body = "{\"token\":\"" + token + "\",\"password\":\"a new password\"}";
+            new Browser().ok("POST", "/api/auth/reset", body);
+            new Browser().fails(401, "wrongLink", "POST", "/api/auth/reset", body);
+            a.fails(401, "signIn", "GET", "/api/complaints", null);
+            new Browser().ok("POST", "/api/auth/signin", login(a.email, "a new password"));
+            assertThat(sent).isEmpty();
+        } finally {
+            field.set(target, without);
+            fake.stop(0);
+        }
     }
 
     @Test
@@ -293,6 +360,8 @@ class AppTest {
         assertThat(seen.get("suggestion").get("supports").asInt()).isEqualTo(1);
         assertThat(seen.get("comments").get(0).get("body").asString()).isEqualTo("Yes please");
         new Browser().fails(401, "signIn", "PUT", path + "/support", null);
+        b.ok("PUT", path + "/comments/" + seen.get("comments").get(0).get("id").asLong(), "{\"body\":\"Yes, please\"}");
+        a.fails(404, "notFound", "PUT", path + "/comments/" + seen.get("comments").get(0).get("id").asLong(), "{\"body\":\"No\"}");
         b.fails(403, "forbidden", "DELETE", path, null);
         b.fails(403, "forbidden", "PUT", path + "/status", "{\"status\":\"implemented\"}");
         person("admin", null).ok("PUT", path + "/status", "{\"status\":\"implemented\"}");
@@ -304,13 +373,23 @@ class AppTest {
 
     @Test
     void campaignsBelongToNgos() throws Exception {
-        String body = "{\"title\":\"Plant trees\",\"description\":\"We plant fifty trees along the main road.\",\"goal\":10}";
+        String body = """
+            {"title":"Plant trees","description":"We plant fifty trees along the main road.","category":"other","audience":"Everyone","goals":"Fifty trees","startsOn":"2026-01-01","endsOn":"2027-01-01","isPublic":false}""";
         var a = citizen();
         a.fails(403, "forbidden", "POST", "/api/campaigns", body);
         var ngo = person("ngo", null);
-        String path = "/api/campaigns/" + ngo.ok("POST", "/api/campaigns", body).get("id").asLong();
+        String path = "/api/campaigns/" + ngo.ok("POST", "/api/campaigns", body).get("code").asString();
+        ngo.fails(400, "dates", "POST", "/api/campaigns", body.replace("2027", "2025"));
+        assertThat(a.get("/api/campaigns").valueStream().noneMatch(c -> path.endsWith(c.get("code").asString()))).isTrue(); // private
+        a.fails(403, "forbidden", "PUT", path, body);
+        ngo.ok("PUT", path, body.replace("false", "true"));
+        assertThat(a.get("/api/campaigns").valueStream().anyMatch(c -> path.endsWith(c.get("code").asString()))).isTrue();
+        a.ok("PUT", path + "/heart", null);
         a.ok("PUT", path + "/member", null);
-        a.fails(403, "forbidden", "POST", path + "/posts", "{\"body\":\"hello\"}");
+        a.ok("POST", path + "/posts", "{\"body\":\"hello\"}");
+        assertThat(ngo.get("/api/ngo").get("members").get(0).get("campaigns").asInt()).isEqualTo(1);
+        assertThat(ngo.get("/api/ngo").get("activity").size()).isEqualTo(3);
+        a.fails(403, "forbidden", "GET", "/api/ngo", null);
         ngo.ok("POST", path + "/posts", "{\"body\":\"We start on Sunday\"}");
         assertThat(a.get("/api/notifications").get("items").get(0).get("kind").asString()).isEqualTo("campaign");
         ngo.ok("POST", path + "/close", null);
@@ -337,8 +416,8 @@ class AppTest {
     void settingsAndDeletingAnAccount() throws Exception {
         var a = citizen();
         String code = a.complain("sanitation");
-        a.ok("PUT", "/api/me", "{\"name\":\"New Name\",\"phone\":\"+91 98765 43210\"}");
-        a.fails(400, "invalid", "PUT", "/api/me", "{\"name\":\"New Name\",\"phone\":\"call me\"}");
+        a.ok("PUT", "/api/me", "{\"firstName\":\"New\",\"lastName\":\"Name\",\"phone\":\"+91 98765 43210\",\"emailUpdates\":true}");
+        a.fails(400, "invalid", "PUT", "/api/me", "{\"firstName\":\"New\",\"lastName\":\"Name\",\"phone\":\"call me\",\"emailUpdates\":true}");
         a.fails(403, "wrongPassword", "POST", "/api/me/password", "{\"current\":\"wrong one\",\"password\":\"another password\"}");
         a.ok("POST", "/api/me/password", "{\"current\":\"long enough\",\"password\":\"another password\"}");
         assertThat(a.get("/api/me").get("user").get("name").asString()).isEqualTo("New Name");
@@ -354,7 +433,7 @@ class AppTest {
         d.ok("POST", "/api/demo", "{\"role\":\"citizen\"}");
         String code = d.complain("sanitation");
         d.ok("POST", "/api/demo", "{\"role\":\"officer\"}");
-        d.act(code, "{\"action\":\"start\"}");
+        d.act(code, update("inProgress", "On our way"));
         d.ok("POST", "/api/demo", "{\"role\":\"admin\"}");
         assertThat(d.get("/api/admin/users").get("total").asInt()).isEqualTo(6);
         assertThat(d.get("/api/complaints").get("total").asInt()).isEqualTo(14);
@@ -379,7 +458,7 @@ class AppTest {
         var a = citizen();
         String code = a.complain("publicServices");
         a.complain("publicServices");
-        person("officer", "publicServices").act(code, "{\"action\":\"resolve\",\"message\":\"Done\"}");
+        person("officer", "publicServices").act(code, update("resolved", "Done"));
         var s = new Browser().get("/api/stats?department=publicServices");
         assertThat(s.get("received").asInt()).isEqualTo(before + 2);
         assertThat(s.get("resolved").asInt()).isEqualTo(1);

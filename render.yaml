@@ -12,3 +12,8 @@ services:
         sync: false
       - key: ADMIN_PASSWORD
         sync: false
+      # Optional: sends emails through Brevo. Leave both empty to go without email.
+      - key: BREVO_API_KEY
+        sync: false
+      - key: MAIL_FROM
+        sync: false

@@ -4,29 +4,38 @@ export type Role = 'citizen' | 'officer' | 'admin' | 'ngo'
 export const ROLES: Role[] = ['citizen', 'officer', 'admin', 'ngo']
 export const CATEGORIES = ['sanitation', 'infrastructure', 'publicServices', 'utilities', 'transportation', 'other'] as const
 export type Category = (typeof CATEGORIES)[number]
+/** Days to resolve a complaint */
 export const PRIORITIES = { low: 20, medium: 10, high: 5, urgent: 2 }
 export type Priority = keyof typeof PRIORITIES
 export type Status = 'pending' | 'inProgress' | 'resolved' | 'escalated' | 'closed'
 
-export type User = { id: number; demo: boolean; email: string; name: string; phone?: string; role: Role; department?: Category }
+export const STATUSES: Status[] = ['pending', 'inProgress', 'resolved', 'escalated', 'closed']
+
+export type User = { id: number; demo: boolean; email: string; username: string; firstName: string; name: string; phone?: string; emailUpdates: boolean; role: Role; department?: Category }
 export type Complaint = {
   id: number; code: string; category: Category; department: Category; subject: string; description: string; location: string; lat?: number; lng?: number
-  priority: Priority; status: Status; createdAt: string; updatedAt: string; dueAt: string; resolvedAt?: string; rating?: number; citizen: string; phone?: string; officer?: string
+  priority: Priority; status: Status; createdAt: string; updatedAt: string; dueAt: string; resolvedAt?: string; rating?: number; feedback?: string; citizen: string; phone?: string; officer?: string
 }
-export type Event = { actor: Role | 'system'; kind: string; detail?: string; message?: string; createdAt: string }
-export type Photo = { id: number; byStaff: boolean }
-export type Full = { complaint: Complaint; events: Event[]; photos: Photo[]; mine: boolean; handles: boolean }
+export type Event = { id: number; actor: Role | 'system'; person?: string; kind: string; detail?: string; message?: string; createdAt: string }
+export type Attachment = { id: number; eventId?: number; byStaff: boolean; name: string; type: string }
+export type Full = { complaint: Complaint; events: Event[]; files: Attachment[]; mine: boolean; handles: boolean }
 export type Tracked = Pick<Complaint, 'code' | 'category' | 'department' | 'status' | 'priority' | 'createdAt' | 'updatedAt' | 'dueAt'> & { events: Event[] }
 export type Page<T> = { items: T[]; total: number; pageSize: number }
+export type ComplaintPage = Page<Complaint> & { counts: Partial<Record<Status, number>>; latest: Record<string, Event> }
+export type Line = Pick<Complaint, 'code' | 'subject' | 'category' | 'department' | 'priority' | 'status' | 'createdAt' | 'updatedAt' | 'dueAt' | 'resolvedAt' | 'rating' | 'feedback'>
 export type SuggestionStatus = 'active' | 'review' | 'implemented' | 'rejected'
 export type Suggestion = {
-  id: number; userId: number; author: string; title: string; description: string; category: Category; status: SuggestionStatus; createdAt: string; supports: number; comments: number; supported: boolean
+  id: number; userId: number; author: string; title: string; description: string; category: Category; status: SuggestionStatus; createdAt: string; updatedAt: string; supports: number; comments: number; supported: boolean
 }
 export type Comment = { id: number; userId: number; author: string; role: Role; body: string; createdAt: string }
-export type Campaign = { id: number; userId: number; author: string; title: string; description: string; goal: number; closed: boolean; createdAt: string; members: number; joined: boolean }
+export type Campaign = {
+  code: string; userId: number; author: string; title: string; description: string; category: Category; audience: string; goals: string; startsOn: string; endsOn: string
+  isPublic: boolean; closed: boolean; createdAt: string; members: number; hearts: number; image?: number; joined: boolean; hearted: boolean
+}
+export type Post = { id: number; userId: number; author: string; body: string; createdAt: string }
 export type Notice = { id: number; kind: string; subject: string; link: string; seen: boolean; createdAt: string }
 export type Stats = {
-  received: number; resolved: number; open: number; late: number; days?: number; rating?: number
+  received: number; resolved: number; open: number; late: number; users: number; newUsers: number; days?: number; rating?: number
   months: { month: string; received: number; resolved: number }[]
   departments: { department: Category; received: number; resolved: number; late: number; days?: number }[]
 }
@@ -54,8 +63,8 @@ export const useGet = <T,>(path: string, options: { enabled?: boolean; refetchIn
 }
 
 export const useMe = () => {
-  const q = useGet<{ user?: User }>('/me')
-  return { user: q.data?.user, ready: !q.isPending, error: q.isLoadingError ? q.error : null, retry: q.refetch }
+  const q = useGet<{ mail: boolean; user?: User }>('/me')
+  return { user: q.data?.user, mail: !!q.data?.mail, ready: !q.isPending, error: q.isLoadingError ? q.error : null, retry: q.refetch }
 }
 
 /** Runs a change, then reloads what is on the screen. */
@@ -70,7 +79,7 @@ export function useAct<In = void, Out = unknown>(change: (input: In) => Promise<
 
 /** Makes a photo small enough for a slow connection. Drawing it again also drops the hidden place and time inside the file. */
 export async function shrink(file: File): Promise<Blob> {
-  const image = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => { throw new ApiError('photoType') })
+  const image = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => { throw new ApiError('fileType') })
   const scale = Math.min(1, 1600 / Math.max(image.width, image.height))
   const canvas = document.createElement('canvas')
   canvas.width = Math.round(image.width * scale)
@@ -79,11 +88,19 @@ export async function shrink(file: File): Promise<Blob> {
   c.fillStyle = '#fff'
   c.fillRect(0, 0, canvas.width, canvas.height)
   c.drawImage(image, 0, 0, canvas.width, canvas.height)
-  return new Promise((ok, fail) => canvas.toBlob((b) => (b ? ok(b) : fail(new ApiError('photoType'))), 'image/jpeg', 0.82))
+  return new Promise((ok, fail) => canvas.toBlob((b) => (b ? ok(b) : fail(new ApiError('fileType'))), 'image/jpeg', 0.82))
 }
 
-export async function sendPhoto(code: string, photo: Blob) {
-  const form = new FormData()
-  form.append('photo', photo, 'photo.jpg')
-  await api(`/complaints/${code}/photos`, 'POST', form)
+/** Sends the files one after the other and returns how many could not be added. */
+export async function sendFiles(path: string, files: File[]) {
+  let failed = 0
+  for (const file of files) {
+    try {
+      const form = new FormData()
+      if (file.type.startsWith('image/')) form.append('file', await shrink(file), file.name.replace(/\.\w+$/, '') + '.jpg')
+      else form.append('file', file)
+      await api(path, 'POST', form)
+    } catch { failed++ }
+  }
+  return failed
 }

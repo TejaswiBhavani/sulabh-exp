@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.*;
 /** The public numbers. Everything is counted from real complaints and nothing names a person. */
 @RestController
 class Stats {
-    private static final ZoneId INDIA = ZoneId.of("Asia/Kolkata");
+    static final ZoneId INDIA = ZoneId.of("Asia/Kolkata");
     private final JdbcClient db;
 
     Stats(JdbcClient db) { this.db = db; }
@@ -47,12 +47,15 @@ class Stats {
         result.put("resolved", rows.stream().filter(r -> r.resolvedAt != null).count());
         result.put("open", rows.stream().filter(Stats::open).count());
         result.put("late", rows.stream().filter(r -> late(r, now)).count());
-        result.put("days", median(rows));
+        result.put("days", average(rows));
         result.put("rating", ratings.isPresent() ? ratings.getAsDouble() : null);
+        long space = who instanceof Me me ? me.spaceId() : 1;
+        result.put("users", db.sql("select count(*) from users where space_id = ? and active").param(space).query(Long.class).single());
+        result.put("newUsers", db.sql("select count(*) from users where space_id = ? and active and created_at >= ?").params(space, args.get(1)).query(Long.class).single());
         result.put("months", months.entrySet().stream().map(e -> new Month(e.getKey().toString(), e.getValue()[0], e.getValue()[1])).toList());
         result.put("departments", rows.stream().map(Row::department).distinct().sorted().map(d -> {
             var own = rows.stream().filter(r -> r.department.equals(d)).toList();
-            return new Department(d, own.size(), (int) own.stream().filter(r -> r.resolvedAt != null).count(), (int) own.stream().filter(r -> late(r, now)).count(), median(own));
+            return new Department(d, own.size(), (int) own.stream().filter(r -> r.resolvedAt != null).count(), (int) own.stream().filter(r -> late(r, now)).count(), average(own));
         }).toList());
         return result;
     }
@@ -60,10 +63,9 @@ class Stats {
     private static boolean open(Row r) { return !r.status.equals("resolved") && !r.status.equals("closed"); }
     private static boolean late(Row r, OffsetDateTime now) { return open(r) && r.dueAt.isBefore(now); }
 
-    /** Half of the resolved complaints took fewer days than this. */
-    private static Double median(List<Row> rows) {
-        double[] d = rows.stream().filter(r -> r.resolvedAt != null).mapToDouble(r -> Duration.between(r.createdAt, r.resolvedAt).toMinutes() / 1440.0).sorted().toArray();
-        if (d.length == 0) return null;
-        return d.length % 2 == 1 ? d[d.length / 2] : (d[d.length / 2 - 1] + d[d.length / 2]) / 2;
+    /** Days from the report to the solution. */
+    private static Double average(List<Row> rows) {
+        var d = rows.stream().filter(r -> r.resolvedAt != null).mapToDouble(r -> Duration.between(r.createdAt, r.resolvedAt).toMinutes() / 1440.0).average();
+        return d.isPresent() ? d.getAsDouble() : null;
     }
 }
